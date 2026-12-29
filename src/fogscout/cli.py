@@ -6,7 +6,13 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 from typing import List, Optional, TextIO
+
+try:
+    import tomllib
+except ImportError:  # Python 3.10
+    tomllib = None
 
 from . import __version__
 from .checks import CHECKS, CHECKS_BY_NAME, Finding, Options, check_paths
@@ -14,6 +20,7 @@ from .checks import CHECKS, CHECKS_BY_NAME, Finding, Options, check_paths
 EXIT_CLEAN = 0
 EXIT_FINDINGS = 1
 EXIT_USAGE = 2
+FORMATS = ("text", "json", "github")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,12 +37,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the game's data folder, used to check terrain codes "
                              "and find mainline maps (default: $WESNOTH_DATA_DIR, "
                              "then common install places)")
-    parser.add_argument("--disable", metavar="CHECK", action="append", default=[],
+    parser.add_argument("--disable", metavar="CHECK", action="append",
                         help="turn off a check; can be given more than once or "
                              "as a comma-separated list")
-    parser.add_argument("--errors-only", action="store_true",
+    parser.add_argument("--errors-only", action=argparse.BooleanOptionalAction,
                         help="report only problems that stop the game loading")
-    parser.add_argument("--format", choices=("text", "json", "github"), default="text",
+    parser.add_argument("--format", choices=FORMATS,
                         help="output format; github writes annotations for "
                              "GitHub Actions (default: text)")
     parser.add_argument("--exit-zero", action="store_true",
@@ -45,6 +52,56 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version",
                         version="%(prog)s " + __version__)
     return parser
+
+
+def _read_settings(parser: argparse.ArgumentParser) -> dict:
+    here = Path.cwd()
+    for folder in (here, *here.parents):
+        for path in (folder / ".fogscout.toml", folder / "pyproject.toml"):
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+                if tomllib is None:
+                    if path.name == ".fogscout.toml" or "[tool.fogscout]" in text:
+                        sys.stderr.write(f"fogscout: ignoring {path} (settings need Python 3.11+)\n")
+                        return {}
+                    continue
+                settings = tomllib.loads(text)
+            except (OSError, ValueError) as exc:
+                parser.error(f"{path}: {exc}")
+            if path.name == "pyproject.toml":
+                tool = settings.get("tool")
+                if not isinstance(tool, dict) or "fogscout" not in tool:
+                    continue
+                settings = tool["fogscout"]
+            _validate_settings(parser, path, settings)
+            return settings
+    return {}
+
+
+def _validate_settings(parser: argparse.ArgumentParser, path: Path, settings: dict) -> None:
+    if not isinstance(settings, dict):
+        parser.error(f"{path}: tool.fogscout must be a table")
+    for key, value in settings.items():
+        if key == "disable":
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                parser.error(f"{path}: disable must be a list of check names")
+            for name in value:
+                if name not in CHECKS_BY_NAME:
+                    parser.error(f"{path}: unknown check: {name} (see --list-checks)")
+        elif key == "data-dir":
+            if not isinstance(value, str) or not value:
+                parser.error(f"{path}: data-dir must be a non-empty string")
+            settings[key] = str(path.parent / value)
+        elif key == "errors-only":
+            if not isinstance(value, bool):
+                parser.error(f"{path}: errors-only must be true or false")
+        elif key == "format":
+            if value not in FORMATS:
+                parser.error(f"{path}: format must be one of {', '.join(FORMATS)}")
+        else:
+            parser.error(f"{path}: unknown setting: {key}")
 
 
 def list_checks(out: TextIO) -> None:
@@ -103,6 +160,15 @@ def write_github(findings: List[Finding], out: TextIO) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    settings = _read_settings(parser)
+    if args.format is None:
+        args.format = settings.get("format", "text")
+    if args.data_dir is None:
+        args.data_dir = settings.get("data-dir")
+    if args.errors_only is None:
+        args.errors_only = settings.get("errors-only", False)
+    if args.disable is None:
+        args.disable = settings.get("disable", [])
     if args.list_checks:
         list_checks(sys.stdout)
         return EXIT_CLEAN
