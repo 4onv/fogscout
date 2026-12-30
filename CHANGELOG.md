@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Read defaults for `--disable`, `--data-dir`, `--errors-only` and `--format`
+  from `.fogscout.toml` or `pyproject.toml` on Python 3.11 and newer (#7).
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

@@ -2,10 +2,13 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import textwrap
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 from fogscout import cli, events
 from fogscout.checks import CHECKS, Options, check_paths
@@ -225,6 +228,68 @@ class CommandLineTests(unittest.TestCase):
             except SystemExit as exit_:
                 code = exit_.code
         return code, out.getvalue(), err.getvalue()
+
+    def settings_dir(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(root.name)
+        return Path(root.name)
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "needs tomllib")
+    def test_project_settings_from_below(self):
+        root = self.settings_dir()
+        shutil.copytree(GAME_DATA, root / "data")
+        (root / "pyproject.toml").write_text(
+            '[tool.fogscout]\nformat = "json"\ndata-dir = "data"\n'
+            'disable = ["side-order"]\nerrors-only = true\n', encoding="utf-8")
+        child = root / "child"
+        child.mkdir()
+        (child / "pyproject.toml").write_text('[project]\nname = "other"\n', encoding="utf-8")
+        os.chdir(child)
+        code, out, err = self.call(os.path.join(DATA, "broken"))
+        self.assertEqual((code, err), (1, ""))
+        findings = json.loads(out)
+        self.assertTrue(all(f["severity"] == "error" for f in findings))
+        self.assertNotIn("side-order", {f["check"] for f in findings})
+        self.assertIn("unknown-terrain", {f["check"] for f in findings})
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "needs tomllib")
+    def test_standalone_settings_and_cli_overrides(self):
+        root = self.settings_dir()
+        (root / "pyproject.toml").write_text('[tool.fogscout]\nformat = "github"\n', encoding="utf-8")
+        (root / ".fogscout.toml").write_text(
+            'format = "json"\ndisable = ["side-order"]\nerrors-only = true\ndata-dir = "missing"\n',
+            encoding="utf-8")
+        broken = os.path.join(DATA, "broken")
+        code, out, _ = self.call("--data-dir", GAME_DATA, broken)
+        self.assertEqual(code, 1)
+        self.assertNotIn("side-order", {f["check"] for f in json.loads(out)})
+        code, out, _ = self.call("--data-dir", GAME_DATA, "--disable", "unknown-terrain",
+                                 "--format", "text", "--no-errors-only", broken)
+        self.assertEqual(code, 1)
+        self.assertIn("[side-order]", out)
+        self.assertNotIn("[unknown-terrain]", out)
+        self.assertIn("warning [", out)
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "needs tomllib")
+    def test_bad_settings_are_usage_errors(self):
+        root = self.settings_dir()
+        for setting in ('typo = true', 'format = "xml"', 'errors-only = "false"', 'data-dir = 1',
+                        'disable = ["typo"]', 'disable = "side-order"', 'disable = [2]', 'disable = ['):
+            with self.subTest(setting=setting):
+                (root / ".fogscout.toml").write_text(setting, encoding="utf-8")
+                code, _, err = self.call("--disable", "side-order", DATA)
+                self.assertEqual(code, 2)
+                self.assertIn(".fogscout.toml", err)
+
+    def test_settings_without_tomllib(self):
+        root = self.settings_dir()
+        (root / ".fogscout.toml").write_text('format = "json"\n', encoding="utf-8")
+        with mock.patch.object(cli, "tomllib", None):
+            code, out, err = self.call("--data-dir", GAME_DATA, os.path.join(DATA, "good"))
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("3.11", err)
 
     def test_clean_exit(self):
         code, out, _ = self.call("--data-dir", GAME_DATA, os.path.join(DATA, "good"))

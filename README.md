@@ -111,6 +111,32 @@ fogscout --format json My_Campaign
 The exit status is 0 when nothing was found, 1 when something was found and
 2 for a usage error, such as an unknown check name.
 
+### Settings file
+
+On Python 3.11 and newer you can put defaults in `pyproject.toml`:
+
+```toml
+[tool.fogscout]
+disable = ["keep-without-castle", "unknown-event"]
+data-dir = "../wesnoth/data"
+errors-only = false
+format = "json"
+```
+
+Or put the same keys in `.fogscout.toml` without the `[tool.fogscout]` line.
+All four keys are optional. A relative `data-dir` starts at the folder that
+contains the settings file. The formats are `text`, `json` and `github`.
+
+fogscout searches from the current folder upwards and uses the first settings
+it finds. In the same folder, `.fogscout.toml` wins. A `pyproject.toml` with
+no fogscout settings doesn't stop the search.
+
+Command-line options override the corresponding settings. For example,
+`--disable side-order` replaces the whole list above, and `--no-errors-only`
+brings warnings back. Unknown settings and check names give exit status 2.
+Python 3.10 still works with command-line options. It prints a note when
+it skips a settings file because it has no built-in TOML reader.
+
 ### The game's data
 
 To know which terrain codes exist, fogscout reads them from your own copy of
